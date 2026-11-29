@@ -1,0 +1,69 @@
+name: Daily Court Auction Crawl & GitHub Pages Deploy
+
+on:
+  # 1) 매일 새벽 04:00 (한국시간 KST = UTC 19:00) 컴퓨터가 꺼져 있어도 자동 실행
+  schedule:
+    - cron: '0 19 * * *'
+  # 2) GitHub Desktop에서 Push 할 때마다 즉시 웹페이지(GitHub Pages) 업데이트
+  push:
+    branches:
+      - main
+      - master
+  # 3) GitHub 웹사이트 Actions 탭에서 수동 실행 버튼(Run workflow) 지원
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-crawl-deploy"
+  cancel-in-progress: false
+
+jobs:
+  crawl-and-deploy:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Seoul
+    steps:
+      - name: 저장소 코드 및 기존 DB 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Python 3.12 설치
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 대법원 법원경매 최신 데이터 크롤링 및 대시보드 HTML 갱신
+        run: |
+          # 정기 스케줄 또는 수동 실행 시 실시간 크롤링 시도 (해외 IP 차단 등으로 실패 시 기존 DB 캐시로 안전하게 HTML 생성)
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            python live_court_collector.py || python live_court_collector.py --cached
+          else
+            # 로컬 PC에서 크롤링 후 GitHub Desktop으로 Push한 경우 기존 수집 데이터 기준으로 index.html 즉시 동기화
+            cp -f auction_datatable.html index.html || python live_court_collector.py --cached
+          fi
+          touch .nojekyll
+
+      - name: 새로 수집된 DB 및 HTML 변경사항 저장소에 자동 커밋
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/auction.db data/raw/court_live_results.json data/raw/court_live_results.csv data/crawl_schedule.log auction_datatable.html index.html .nojekyll || true
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: 자동 법원경매 크롤링 및 대시보드 갱신 ($(date '+%Y-%m-%d %H:%M KST'))"
+            git push || true
+          fi
+
+      - name: GitHub Pages 설정
+        uses: actions/configure-pages@v5
+
+      - name: GitHub Pages 배포용 파일 패키징
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '.'
+
+      - name: 24시간 모바일/웹 링크(GitHub Pages) 배포
+        id: deployment
+        uses: actions/deploy-pages@v4
