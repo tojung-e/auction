@@ -1718,10 +1718,52 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
     subway_json = json.dumps(SUBWAY_LINES, ensure_ascii=False)
     highway_json = json.dumps(HIGHWAY_LINES, ensure_ascii=False)
     total_cnt = len(rows)
-    sched_cnt = sum(1 for r in rows if str(r.get('result_status') or '').startswith('입찰예정'))
+    sched_rows_py = [r for r in rows if str(r.get('result_status') or '').startswith('입찰예정')]
+    sched_cnt = len(sched_rows_py)
     sold_cnt = sum(1 for r in rows if str(r.get('result_status') or '').startswith('매각'))
     failed_cnt = total_cnt - sched_cnt - sold_cnt
+    concluded_cnt = sold_cnt + failed_cnt
     region_summary_str = ' · '.join(f"{k} {v}건" for k, v in region_counts.items())
+
+    # 서버사이드 KPI 초기값 사전 계산 (모바일 네트워크 지연·CDN 차단 시에도 '-' 대신 즉시 데이터 표시)
+    sold_rate_rows = [r for r in rows if r.get('sale_rate') is not None]
+    if sold_rate_rows:
+        init_avg_rate = f"{sum(float(r['sale_rate']) for r in sold_rate_rows) / len(sold_rate_rows):.1f}%"
+        init_avg_rate_sub = f"매각금액 확인 {len(sold_rate_rows)}건 평균"
+        tot_app = sum(float(r.get('appraisal_price') or 0) for r in sold_rate_rows)
+        tot_win = sum(float(r.get('winning_price') or 0) for r in sold_rate_rows)
+        init_weighted_rate = f"{(tot_win / tot_app * 100):.1f}%" if tot_app > 0 else "-"
+        init_weighted_sub = f"총 낙찰액 {tot_win / 100000000:.1f}억 / 감정액 {tot_app / 100000000:.1f}억"
+        s_rates = [float(r['sale_rate']) for r in sold_rate_rows]
+        init_minmax_rate = f"{max(s_rates):.1f}% / {min(s_rates):.1f}%"
+        init_minmax_sub = f"최고 {max(s_rates):.1f}% · 최저 {min(s_rates):.1f}%"
+    else:
+        init_avg_rate = "-"
+        init_avg_rate_sub = "감정평가액 대비 낙찰가 비율"
+        init_weighted_rate = "-"
+        init_weighted_sub = "총 매각대금 ÷ 총 감정평가액"
+        init_minmax_rate = "-"
+        init_minmax_sub = "선택 조건 내 매각 물건 기준"
+
+    init_sold_ratio = f"{(sold_cnt / concluded_cnt * 100):.1f}%" if concluded_cnt > 0 else "-"
+    init_sold_ratio_sub = f"결과종료 {concluded_cnt}건 중 {sold_cnt}건 매각 / {failed_cnt}건 유찰" if concluded_cnt > 0 else "결과종료(매각+유찰) 중 매각 성사율"
+
+    sched_new_cnt = sum(1 for r in sched_rows_py if int(r.get('fail_count') or 0) == 0)
+    sched_fail1_cnt = sched_cnt - sched_new_cnt
+    sched_under100_cnt = sum(1 for r in sched_rows_py if r.get('min_rate') is not None and float(r['min_rate']) < 100)
+    sched_safe_cnt = sum(
+        1 for r in sched_rows_py
+        if r.get('spec_opposing_power') in ('임차인없음(채무자/공실)', '대항력없음(안전)')
+    )
+    sched_min_rows = [r for r in sched_rows_py if r.get('min_rate') is not None]
+    sched_avg_min = f"{sum(float(r['min_rate']) for r in sched_min_rows) / len(sched_min_rows):.1f}%" if sched_min_rows else "-"
+    init_sched_cnt_str = f"{sched_cnt}건"
+    init_sched_sub = f"신건 {sched_new_cnt}건 · 유찰1회+ {sched_fail1_cnt}건 (예정 최저가율 {sched_avg_min})"
+
+    all_min_rows = [r for r in rows if r.get('min_rate') is not None]
+    all_avg_min = f"{sum(float(r['min_rate']) for r in all_min_rows) / len(all_min_rows):.1f}%" if all_min_rows else "-"
+    init_total_cnt_str = f"{total_cnt}건"
+    init_total_sub = f"예정 {sched_cnt} · 매각 {sold_cnt} · 유찰 {failed_cnt} (평균 최저가율 {all_avg_min})"
 
     return f"""<!DOCTYPE html>
 <html lang="ko">
@@ -2797,13 +2839,13 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
             📅 입찰예정 물건 (상세검색) <span class="cnt-pill" id="tabCntSched">{sched_cnt}건</span>
           </button>
           <button type="button" class="mode-tab-btn" data-result="입찰예정" data-fail="1+" data-minrate="" data-rights="">
-            🔥 유찰 1회 이상 입찰예정 <span class="cnt-pill" id="tabCntSchedFail1">-</span>
+            🔥 유찰 1회 이상 입찰예정 <span class="cnt-pill" id="tabCntSchedFail1">{sched_fail1_cnt}건</span>
           </button>
           <button type="button" class="mode-tab-btn" data-result="입찰예정" data-fail="" data-minrate="under100" data-rights="">
-            📉 최저가율 100% 제외 입찰예정 <span class="cnt-pill" id="tabCntSchedUnder100">-</span>
+            📉 최저가율 100% 제외 입찰예정 <span class="cnt-pill" id="tabCntSchedUnder100">{sched_under100_cnt}건</span>
           </button>
           <button type="button" class="mode-tab-btn" data-result="입찰예정" data-fail="" data-minrate="" data-rights="안전물건">
-            🛡️ 안전 입찰예정 (임차인없음·후순위) <span class="cnt-pill" id="tabCntSchedSafe">-</span>
+            🛡️ 안전 입찰예정 (임차인없음·후순위) <span class="cnt-pill" id="tabCntSchedSafe">{sched_safe_cnt}건</span>
           </button>
           <button type="button" class="mode-tab-btn" data-result="결과합계" data-fail="" data-minrate="" data-rights="">
             🏆 매각결과 합계 (매각+유찰) <span class="cnt-pill" id="tabCntConcluded">{sold_cnt + failed_cnt}건</span>
@@ -2906,33 +2948,33 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
     <div class="kpi-grid">
       <div class="kpi-card highlight">
         <div class="kpi-label">평균 매각가율 (건별 평균)</div>
-        <div class="kpi-value" id="kpiAvgSaleRate">-</div>
-        <div class="kpi-sub" id="kpiAvgSaleRateSub">감정평가액 대비 낙찰가 비율</div>
+        <div class="kpi-value" id="kpiAvgSaleRate">{init_avg_rate}</div>
+        <div class="kpi-sub" id="kpiAvgSaleRateSub">{init_avg_rate_sub}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">총액기준 매각가율 (가중평균)</div>
-        <div class="kpi-value" id="kpiWeightedRate">-</div>
-        <div class="kpi-sub" id="kpiWeightedRateSub">총 매각대금 ÷ 총 감정평가액</div>
+        <div class="kpi-value" id="kpiWeightedRate">{init_weighted_rate}</div>
+        <div class="kpi-sub" id="kpiWeightedRateSub">{init_weighted_sub}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">최고 / 최저 매각가율</div>
-        <div class="kpi-value" id="kpiMinMaxRate">-</div>
-        <div class="kpi-sub" id="kpiMinMaxRateSub">선택 조건 내 매각 물건 기준</div>
+        <div class="kpi-value" id="kpiMinMaxRate">{init_minmax_rate}</div>
+        <div class="kpi-sub" id="kpiMinMaxRateSub">{init_minmax_sub}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">매각률 (경매종료 대비 낙찰률)</div>
-        <div class="kpi-value" id="kpiSoldRatio">-</div>
-        <div class="kpi-sub" id="kpiSoldRatioSub">결과종료(매각+유찰) 중 매각 성사율</div>
+        <div class="kpi-value" id="kpiSoldRatio">{init_sold_ratio}</div>
+        <div class="kpi-sub" id="kpiSoldRatioSub">{init_sold_ratio_sub}</div>
       </div>
       <div class="kpi-card highlight-sched">
         <div class="kpi-label">입찰예정 물건 (물건상세검색)</div>
-        <div class="kpi-value" id="kpiSchedCount">-</div>
-        <div class="kpi-sub" id="kpiSchedCountSub">신건 / 유찰 1회 이상 비중</div>
+        <div class="kpi-value" id="kpiSchedCount">{init_sched_cnt_str}</div>
+        <div class="kpi-sub" id="kpiSchedCountSub">{init_sched_sub}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">전체 조회 물건 &amp; 평균 최저가율</div>
-        <div class="kpi-value" id="kpiTotalCount">-</div>
-        <div class="kpi-sub" id="kpiTotalCountSub">평균 최저매각가율: -</div>
+        <div class="kpi-value" id="kpiTotalCount">{init_total_cnt_str}</div>
+        <div class="kpi-sub" id="kpiTotalCountSub">{init_total_sub}</div>
       </div>
     </div>
 
@@ -3098,10 +3140,105 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
     </div>
   </div>
 
-  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
-  <script src="https://cdn.datatables.net/2.1.8/js/dataTables.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script src="https://code.jquery.com/jquery-3.7.1.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.datatables.net/2.1.8/js/dataTables.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin="anonymous"></script>
   <script>
+    // 모바일 외부망(LTE/5G/터널)에서 jQuery CDN이 지연되거나 차단될 때를 대비한 경량 Vanilla JS 호환 폴리필
+    if (typeof window.jQuery === 'undefined') {{
+      const MiniQ = function (sel) {{
+        let els = [];
+        if (!sel) els = [];
+        else if (sel === document || sel === window) els = [sel];
+        else if (typeof sel === 'string') {{
+          if (sel.trim().startsWith('<')) {{
+            const div = document.createElement('div');
+            div.innerHTML = sel.trim();
+            els = Array.from(div.children);
+          }} else {{
+            els = Array.from(document.querySelectorAll(sel));
+          }}
+        }} else if (sel instanceof Element || sel instanceof Document || sel instanceof Window) {{
+          els = [sel];
+        }} else if (sel.els) {{
+          els = sel.els;
+        }} else if (sel.length !== undefined) {{
+          els = Array.from(sel);
+        }}
+        const api = {{
+          els: els,
+          length: els.length,
+          ready: function (fn) {{
+            if (document.readyState !== 'loading') setTimeout(fn, 0);
+            else document.addEventListener('DOMContentLoaded', fn);
+            return api;
+          }},
+          val: function (v) {{
+            if (v === undefined) return els[0] ? els[0].value : '';
+            els.forEach(e => {{ if (e) e.value = v; }});
+            return api;
+          }},
+          text: function (t) {{
+            if (t === undefined) return els[0] ? els[0].textContent : '';
+            els.forEach(e => {{ if (e) e.textContent = t; }});
+            return api;
+          }},
+          html: function (h) {{
+            if (h === undefined) return els[0] ? els[0].innerHTML : '';
+            els.forEach(e => {{ if (e) e.innerHTML = h; }});
+            return api;
+          }},
+          attr: function (k, v) {{
+            if (v === undefined) return els[0] ? els[0].getAttribute(k) : null;
+            els.forEach(e => {{ if (e && e.setAttribute) e.setAttribute(k, v); }});
+            return api;
+          }},
+          addClass: function (c) {{
+            els.forEach(e => {{ if (e && e.classList) e.classList.add(c); }});
+            return api;
+          }},
+          removeClass: function (c) {{
+            els.forEach(e => {{ if (e && e.classList) e.classList.remove(c); }});
+            return api;
+          }},
+          toggleClass: function (c, state) {{
+            els.forEach(e => {{
+              if (!e || !e.classList) return;
+              if (state === undefined) e.classList.toggle(c);
+              else if (state) e.classList.add(c);
+              else e.classList.remove(c);
+            }});
+            return api;
+          }},
+          hasClass: function (c) {{
+            return !!(els[0] && els[0].classList && els[0].classList.contains(c));
+          }},
+          each: function (fn) {{
+            els.forEach((e, idx) => fn.call(e, idx, e));
+            return api;
+          }},
+          find: function (subSel) {{
+            const found = [];
+            els.forEach(e => {{
+              if (e && e.querySelectorAll) found.push(...Array.from(e.querySelectorAll(subSel)));
+            }});
+            return MiniQ(found);
+          }},
+          on: function (evt, fn) {{
+            const evts = String(evt).split(/\\s+/);
+            els.forEach(e => {{
+              if (!e || !e.addEventListener) return;
+              evts.forEach(ev => {{
+                if (ev) e.addEventListener(ev, function (event) {{ fn.call(e, event); }});
+              }});
+            }});
+            return api;
+          }}
+        }};
+        return api;
+      }};
+      window.$ = window.jQuery = MiniQ;
+    }}
     const auctionRows = {rows_json};
     const sigunguCoords = {coords_json};
     const DETAILED_PROVINCES = {provinces_json};
@@ -4173,7 +4310,10 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
     }}
 
     function updateChart(regionRows, filteredRows) {{
-      const ctx = document.getElementById('rateChart').getContext('2d');
+      if (typeof window.Chart === 'undefined') return;
+      const canvasEl = document.getElementById('rateChart');
+      if (!canvasEl) return;
+      const ctx = canvasEl.getContext('2d');
       if (rateChartInstance) {{
         rateChartInstance.destroy();
       }}
@@ -4919,55 +5059,75 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
       }});
     }}
 
+    function renderFallbackTableRows(rows) {{
+      const tbody = document.querySelector('#auctionTable tbody');
+      if (!tbody) return;
+      const slice = rows.slice(0, 150);
+      tbody.innerHTML = slice.map(r => {{
+        const cols = buildTableRow(r);
+        return `<tr>${{cols.map(c => `<td>${{c}}</td>`).join('')}}</tr>`;
+      }}).join('');
+    }}
+
     function refreshAll() {{
       const filteredRows = getFilteredRows(false, false);
       const regionLevelRows = getFilteredRows(true, false);
       const allProvincesRows = getFilteredRows(true, true);
 
-      updateKPIs(filteredRows);
-      renderSvgMap(allProvincesRows);
-      renderSigunguSummaryTable(regionLevelRows);
-      updateChart(regionLevelRows, filteredRows);
+      try {{ updateKPIs(filteredRows); }} catch (e) {{ console.error(e); }}
+      try {{ renderSvgMap(allProvincesRows); }} catch (e) {{ console.error(e); }}
+      try {{ renderSigunguSummaryTable(regionLevelRows); }} catch (e) {{ console.error(e); }}
+      try {{ updateChart(regionLevelRows, filteredRows); }} catch (e) {{ console.error(e); }}
 
       if (dataTableInstance) {{
         dataTableInstance.clear();
         dataTableInstance.rows.add(filteredRows.map(buildTableRow));
         dataTableInstance.draw();
+      }} else {{
+        renderFallbackTableRows(filteredRows);
       }}
     }}
 
     $(document).ready(function () {{
-      initYearFilters();
-      populateSigungu();
-      initSvgMapPanZoom();
+      try {{ initYearFilters(); }} catch (e) {{ console.error(e); }}
+      try {{ populateSigungu(); }} catch (e) {{ console.error(e); }}
+      try {{ initSvgMapPanZoom(); }} catch (e) {{ console.error(e); }}
 
-      dataTableInstance = $('#auctionTable').DataTable({{
-        data: auctionRows.map(buildTableRow),
-        autoWidth: false,
-        paging: true,
-        searching: true,
-        ordering: true,
-        pageLength: 20,
-        lengthMenu: [10, 20, 40, 50, 100, 300],
-        order: [[8, 'desc'], [11, 'desc']],
-        language: {{
-          search: '통합검색:',
-          lengthMenu: '_MENU_ 개씩 보기',
-          info: '총 _TOTAL_건 중 _START_ ~ _END_ 표시',
-          infoEmpty: '표시할 데이터가 없습니다.',
-          infoFiltered: '(전체 _MAX_건에서 필터링됨)',
-          zeroRecords: '조건에 맞는 경매 물건이 없습니다.',
-          paginate: {{
-            first: '처음',
-            last: '마지막',
-            next: '다음',
-            previous: '이전'
-          }}
-        }}
-      }});
-
+      // DataTables 초기화 전에도 먼저 KPI·지도·요약표를 즉시 렌더링하여 모바일 화면 공백('-') 방지
       setViewBoxForSelection('', '');
       refreshAll();
+
+      try {{
+        if (window.jQuery && $.fn && typeof $.fn.DataTable === 'function') {{
+          dataTableInstance = $('#auctionTable').DataTable({{
+            data: auctionRows.map(buildTableRow),
+            autoWidth: false,
+            paging: true,
+            searching: true,
+            ordering: true,
+            pageLength: 20,
+            lengthMenu: [10, 20, 40, 50, 100, 300],
+            order: [[8, 'desc'], [11, 'desc']],
+            language: {{
+              search: '통합검색:',
+              lengthMenu: '_MENU_ 개씩 보기',
+              info: '총 _TOTAL_건 중 _START_ ~ _END_ 표시',
+              infoEmpty: '표시할 데이터가 없습니다.',
+              infoFiltered: '(전체 _MAX_건에서 필터링됨)',
+              zeroRecords: '조건에 맞는 경매 물건이 없습니다.',
+              paginate: {{
+                first: '처음',
+                last: '마지막',
+                next: '다음',
+                previous: '이전'
+              }}
+            }}
+          }});
+        }}
+      }} catch (e) {{
+        console.error('DataTables init fallback:', e);
+        renderFallbackTableRows(getFilteredRows(false, false));
+      }}
 
       $('#regionFilter').on('change', function () {{
         populateSigungu();
@@ -5069,8 +5229,9 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
       }});
 
       function renderMobileModalHtml(info) {{
+        const ghPagesUrl = 'https://tojung-e.github.io/auction/';
         const isCloudHosted = window.location.protocol === 'https:' && !window.location.hostname.includes('127.0.0.1') && !window.location.hostname.includes('localhost');
-        const cloudUrl = isCloudHosted ? window.location.href.split('#')[0] : '';
+        const cloudUrl = isCloudHosted ? window.location.href.split('#')[0] : ghPagesUrl;
         const pubUrl = (info && info.public_url) ? info.public_url : cloudUrl;
         const lanUrl = (info && info.lan_url) ? info.lan_url : (window.location.origin.startsWith('http') ? window.location.origin : 'http://192.168.75.60:5000');
 

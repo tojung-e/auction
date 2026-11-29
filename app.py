@@ -23,12 +23,15 @@ LOG_FILE_PATH = BASE_DIR / 'data' / 'crawl_schedule.log'
 MOBILE_URL_FILE_PATH = BASE_DIR / 'data' / 'mobile_access_url.txt'
 SERVER_PORT = 5000
 
-# GitHub Pages 루트(index.html) 호환을 위해 auction_datatable.html과 자동 동기화
-if HTML_FILE_PATH.exists():
-    try:
-        shutil.copyfile(HTML_FILE_PATH, INDEX_HTML_PATH)
-    except Exception:
-        pass
+# 서버 기동/리로드 시 기존 DB+JSON 캐시 데이터로 대시보드 HTML(auction_datatable.html & index.html)을 최신 템플릿으로 즉시 동기화
+try:
+    collect_live_results(use_cached_if_available=True, trigger_source='서버기동 캐시동기화')
+except Exception:
+    if HTML_FILE_PATH.exists():
+        try:
+            shutil.copyfile(HTML_FILE_PATH, INDEX_HTML_PATH)
+        except Exception:
+            pass
 
 # 매일 새벽 자동 크롤링 시각 (04:00)
 DAILY_CRAWL_HOUR = 4
