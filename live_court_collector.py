@@ -2509,6 +2509,51 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
       padding: 1px 5px;
       border-radius: 4px;
     }}
+    .addr-naver-link {{
+      color: #0f172a;
+      text-decoration: none;
+      display: inline;
+      border-radius: 4px;
+      transition: color 0.15s, background-color 0.15s;
+      cursor: pointer;
+    }}
+    .addr-naver-link:hover {{
+      color: #047857;
+      text-decoration: underline;
+      background: #ecfdf5;
+    }}
+    .naver-land-badge {{
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 800;
+      background: #ecfdf5;
+      color: #03964a;
+      border: 1px solid #86efac;
+      padding: 0px 5px;
+      border-radius: 4px;
+      margin-left: 4px;
+      vertical-align: middle;
+      white-space: nowrap;
+      line-height: 1.5;
+    }}
+    .btn-naver-land {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #03c75a;
+      color: #ffffff;
+      border: none;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      box-shadow: 0 2px 6px rgba(3, 199, 90, 0.25);
+    }}
+    .btn-naver-land:hover {{
+      background: #02a94b;
+    }}
     .modal-backdrop {{
       display: none;
       position: fixed;
@@ -3112,6 +3157,9 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
         <div class="modal-action-btns">
           <button type="button" class="btn-court-go" id="btnOpenCourtCaseSearch">
             🏛️ 대법원 경매사건검색 새창 열기 (사건번호 자동복사)
+          </button>
+          <button type="button" class="btn-naver-land" id="btnOpenNaverLand">
+            🏠 네이버 부동산 시세·매물 보기
           </button>
           <button type="button" class="btn-court-sub" id="btnOpenCourtDirectPopup" title="현재 화면에 대법원 실시간 물건상세·기일내역·임차인현황·감정평가요항을 즉시 불러옵니다">
             🔄 대법원 실시간 상세정보 다시 불러오기
@@ -4549,11 +4597,61 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
       }}
     }}
 
+    function extractNaverLandQuery(address, sigungu) {{
+      const s = String(address || '').replace(/\\s+/g, ' ').trim();
+      if (!s) return '';
+
+      // 1) 도로명주소 + 괄호 표기: 예) 경기도 화성시 영통로61번길 10 110동 703호 (반월동,신영통현대아파트)
+      const mParen = s.match(/\\(([^()]+)\\)\\s*$/);
+      if (mParen) {{
+        const inner = mParen[1].trim();
+        const prefix = s.slice(0, mParen.index).trim();
+        const parts = inner.split(',').map(p => p.trim()).filter(Boolean);
+        let sgg = String(sigungu || '').trim();
+        if (!sgg) {{
+          const mSgg = prefix.match(/^(?:경기도|충청북도|충청남도)\\s+([가-힣]+(?:시|군)(?:\\s+[가-힣]+구)?)/);
+          if (mSgg) sgg = mSgg[1];
+        }}
+        const mEm = prefix.match(/\\s([가-힣]+(?:읍|면))\\s/);
+        const em = mEm ? mEm[1] : '';
+        let qParts = [];
+        if (parts.length >= 2) {{
+          const dong = parts[0];
+          const cname = parts.slice(1).join(' ');
+          qParts = [sgg, cname.includes(dong) ? '' : dong, cname];
+        }} else {{
+          const cname = parts[0] || '';
+          qParts = [sgg, (em && !cname.includes(em)) ? em : '', cname];
+        }}
+        return qParts.filter(Boolean).join(' ').replace(/\\s+/g, ' ').replace(/[/]+/g, ' ').trim();
+      }}
+
+      // 2) 지번주소: 말미 동·층·호 제거 후 시군구+읍면동+단지명(단지명 없으면 지번 포함) 추출
+      const stripped = s.replace(/(?:\\s+(?:제?\\d+(?:-\\d+)?동|제?[가-하A-Za-z]동|제?(?:지하|B)?\\d+층(?:\\s*제?\\d+호)?|제?\\d+호))+\\s*$/i, '').trim();
+      const mJibun = stripped.match(/^(?:경기도|충청북도|충청남도)\\s+(.+?)\\s+((?:산\\s*)?\\d+(?:-\\d+)?)(?:\\s+외\\s*\\d+필지)?(?:\\s+(.+))?$/);
+      if (mJibun) {{
+        const loc = (mJibun[1] || '').trim();
+        const jibun = (mJibun[2] || '').trim();
+        const cname = (mJibun[3] || '').trim();
+        const q = (cname && cname.length >= 2) ? `${{loc}} ${{cname}}` : `${{loc}} ${{jibun}}`;
+        return q.replace(/\\s+/g, ' ').replace(/[/]+/g, ' ').trim();
+      }}
+      return stripped.replace(/[/]+/g, ' ').trim();
+    }}
+
+    function buildNaverLandUrl(address, sigungu) {{
+      const q = extractNaverLandQuery(address, sigungu);
+      if (!q) return 'https://fin.land.naver.com/map';
+      return `https://m.land.naver.com/search/result/${{encodeURIComponent(q)}}`;
+    }}
+
     function buildTableRow(row) {{
       const caseHtml = `<div class="cell-case"><a href="javascript:void(0)" class="case-link" onclick="openCaseDetailModal('${{escapeHtml(row.case_no)}}')" title="클릭하면 대법원 법원경매 상세정보(기일내역·명세서·임차인·감정평가요항) 및 대법원 사이트 바로가기를 엽니다">${{escapeHtml(row.case_no)}} <span class="case-link-badge">상세</span></a><span class="cell-court">${{escapeHtml(row.court_name || '')}} ${{escapeHtml(row.dept_name || '')}}</span></div>`;
       const sclTxt = row.purpose_scl || '아파트';
       const purposeHtml = `<div class="cell-purpose" title="${{escapeHtml(row.purpose)}}">${{escapeHtml(sclTxt)}}<span class="cell-purpose-sub">건물·주거용</span></div>`;
-      const addrHtml = `<div class="cell-addr">${{escapeHtml(row.address)}}</div>`;
+      const naverQuery = extractNaverLandQuery(row.address, row.sigungu);
+      const naverUrl = buildNaverLandUrl(row.address, row.sigungu);
+      const addrHtml = `<div class="cell-addr"><a href="${{naverUrl}}" target="_blank" rel="noopener noreferrer" class="addr-naver-link" title="네이버 부동산에서 '${{escapeHtml(naverQuery)}}' 시세·실거래·매물 바로 보기">${{escapeHtml(row.address)}}<span class="naver-land-badge">N 부동산</span></a></div>`;
       const detailHtml = `<div class="cell-detail">${{escapeHtml(row.detail)}}</div>`;
       const noteHtml = `<div class="cell-note">${{escapeHtml(row.note)}}</div>`;
 
@@ -4757,7 +4855,11 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
               </tr>
               <tr>
                 <th>소재지</th>
-                <td colspan="3"><strong>${{escapeHtml(row.address)}}</strong></td>
+                <td colspan="3">
+                  <a href="${{buildNaverLandUrl(row.address, row.sigungu)}}" target="_blank" rel="noopener noreferrer" class="addr-naver-link" style="font-weight:700;" title="네이버 부동산에서 시세·실거래·매물 바로 보기">
+                    ${{escapeHtml(row.address)}}<span class="naver-land-badge">N 부동산 바로가기 ↗</span>
+                  </a>
+                </td>
               </tr>
               <tr>
                 <th>물건내역 (구조·면적)</th>
@@ -5215,6 +5317,12 @@ def build_standalone_html(rows: list[dict], region_counts: dict[str, int], colle
         const csNumOnly = mNum ? mNum[2] : (currentModalRow.case_no || '');
         copyTextToClipboard(csNumOnly, `사건번호 '${{csNumOnly}}' 복사됨! 대법원 창에서 법원(${{currentModalRow.court_name}}) 선택 후 Ctrl+V 하세요.`);
         window.open('https://www.courtauction.go.kr/pgj/index.on?w2xPath=/pgj/ui/pgj100/PGJ159M00.xml', '_blank');
+      }});
+
+      $('#btnOpenNaverLand').on('click', function () {{
+        if (!currentModalRow) return;
+        const url = buildNaverLandUrl(currentModalRow.address, currentModalRow.sigungu);
+        window.open(url, '_blank', 'noopener,noreferrer');
       }});
 
       $('#btnOpenCourtDirectPopup').on('click', function () {{
